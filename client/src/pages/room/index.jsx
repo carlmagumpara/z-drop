@@ -52,8 +52,10 @@ function Room() {
   const retryTimer = useRef(null);
   const connectTimeout = useRef(null);
   const activeTransfers = useRef(new Map());
-  const transferQueue = useRef([]);
-  const sendingQueue = useRef(false);
+  // One file at a time: the ref blocks rapid clicks before React re-renders,
+  // while the state drives the UI banner and the "don't close this tab" alert.
+  const sendingRef = useRef(false);
+  const [isSending, setIsSending] = useState(false);
   const [positions, setPositions] = useState([]);
   const sounds = useSound();
   const [room_status, setRoomStatus] = useState(null);
@@ -70,6 +72,24 @@ function Room() {
       clearTimeout(connectTimeout.current);
       connectTimeout.current = null;
     }
+  };
+
+  const setSendingActive = (value) => {
+    sendingRef.current = value;
+    setIsSending(value);
+  };
+
+  const cancelTransfer = (fileId) => {
+    const transfer = activeTransfers.current.get(fileId);
+    if (!transfer || transfer.done) return;
+    transfer.cancelled = true;
+    transfer.cancel?.();
+  };
+
+  const cancelActiveSend = () => {
+    // Only one transfer is ever active, so its id is the first map key.
+    const [fileId] = activeTransfers.current.keys();
+    if (fileId) cancelTransfer(fileId);
   };
 
   const failTransfers = () => {
@@ -271,6 +291,19 @@ function Room() {
               socket.emit("files-counter", { status: "success" });
               setPercentage(0);
             }
+          } else if (msg.data.startsWith("CANCEL:")) {
+            // The sender aborted: drop the partial file on the receiver too.
+            const fileId = msg.data.slice(7);
+            if (files[fileId]) {
+              setReceiving((prev) =>
+                prev.map((item) =>
+                  item.id === fileId
+                    ? { ...item, percentage: 0, failed: true, cancelled: true }
+                    : item
+                )
+              );
+              delete files[fileId];
+            }
           }
         } else {
           // Binary chunk: always attribute it to the most recent META.
@@ -359,7 +392,17 @@ function Room() {
       });
     }
 
-    const handleBeforeUnload = () => {
+    const handleBeforeUnload = (event) => {
+      if (sendingRef.current) {
+        // Show the browser's native "don't close this tab" prompt. Chrome
+        // requires returnValue to be set; preventDefault covers other browsers.
+        event.preventDefault();
+        event.returnValue = '';
+        // The user may dismiss the prompt, so don't leave the room here. A real
+        // close is already handled by the socket's "disconnect" event.
+        return;
+      }
+
       if(room_status?.status === 'success') {
         socket.emit("leave-room", { 
           room_id, 
@@ -389,7 +432,8 @@ function Room() {
     };
 
     join();
-    // Vercel Functions close long-lived sockets at their max duration.
+    // Re-announce presence and rejoin the room after a reconnect (e.g. server
+    // restart or network drop).
     socket.on("connect", join);
 
     socket.on("joined", (data) => {
@@ -618,7 +662,7 @@ function Room() {
         fileName: file.name,
         fileType: file.type,
       };
-      const transfer = { done: false, cancel: null };
+      const transfer = { done: false, cancel: null, cancelled: false };
       activeTransfers.current.set(metadata.fileId, transfer);
 
       setSending((prev) => [
@@ -630,10 +674,22 @@ function Room() {
         if (transfer.done) return;
         transfer.done = true;
         activeTransfers.current.delete(metadata.fileId);
+        dataChannel.onbufferedamountlow = null;
+
+        if (!success && transfer.cancelled && dataChannel.readyState === "open") {
+          // Tell the receiver to discard the partial file as well.
+          try { dataChannel.send(`CANCEL:${metadata.fileId}`); } catch { /* channel closing */ }
+        }
+
         setSending((prev) =>
           prev.map((item) =>
             item.id === metadata.fileId
-              ? { ...item, percentage: success ? 100 : 0, failed: !success }
+              ? {
+                  ...item,
+                  percentage: success ? 100 : 0,
+                  failed: !success,
+                  cancelled: !success && transfer.cancelled,
+                }
               : item
           )
         );
@@ -692,7 +748,7 @@ function Room() {
         if (transfer.done) return;
         if (dataChannel.bufferedAmount > 64 * 1024) {
           // Resume once the channel drains. If it closes first, onclose marks
-          // the transfer failed so the queue never gets stuck.
+          // the transfer failed so the sender never gets stuck.
           dataChannel.onbufferedamountlow = () => {
             dataChannel.onbufferedamountlow = null;
             writeChunk();
@@ -714,24 +770,24 @@ function Room() {
   };
 
   const sendFile = (file) => {
-    // Capture the channel now: if the user clicks another peer before this
-    // one finishes negotiating, the queued file still targets the right peer.
-    const dataChannel = channel.current;
-    transferQueue.current.push({ file, dataChannel });
-    if (sendingQueue.current) return;
+    // Only one transfer at a time. The ref guard also covers the moment right
+    // after a click, before a state-driven disabled attribute could update.
+    if (sendingRef.current) {
+      messageApi.error("Only one file at a time — finish or cancel the current transfer first.");
+      return;
+    }
 
+    // Capture the channel now: if the peer reconnects before this one finishes
+    // negotiating, the file still targets the right connection.
+    const dataChannel = channel.current;
     if (!dataChannel || dataChannel.readyState !== "open") {
       messageApi.info("Waiting for the peer connection…");
     }
 
-    sendingQueue.current = true;
-    (async () => {
-      while (transferQueue.current.length) {
-        const next = transferQueue.current.shift();
-        await sendOneFile(next.file, next.dataChannel);
-      }
-      sendingQueue.current = false;
-    })();
+    setSendingActive(true);
+    Promise.resolve(sendOneFile(file, dataChannel)).finally(() => {
+      setSendingActive(false);
+    });
   };
 
   const onSubmit = async (values) => {
@@ -856,6 +912,16 @@ function Room() {
               Click a person below to send them a file — the transfer goes straight to their device.
             </div>
 
+            {isSending ? (
+              <div className="mt-3 flex flex-wrap items-center justify-center gap-2 rounded-xl border border-amber-400/20 bg-amber-400/10 px-4 py-2 text-center text-xs font-medium text-amber-200">
+                <IoLockClosedOutline size={14} className="shrink-0" />
+                <span>Sending a file — keep this tab open until it finishes. Only one file can be sent at a time.</span>
+                <Button size="sm" variant="danger" className="h-6 rounded-lg px-2 py-0.5 text-[11px]" onClick={cancelActiveSend}>
+                  Cancel send
+                </Button>
+              </div>
+            ) : null}
+
             <div className="radar relative mt-5 min-h-[58vh] flex-1 overflow-hidden rounded-3xl border border-white/10 bg-[#0a1120]/60 shadow-2xl shadow-black/40">
               {/* Radar sweep and crosshair */}
               <div className="pointer-events-none absolute inset-0 overflow-hidden rounded-3xl">
@@ -882,6 +948,11 @@ function Room() {
                     onClick={() => {
                       if (p.user_id === user_id) {
                         sounds.pop?.play();
+                        return;
+                      }
+
+                      if (sendingRef.current) {
+                        messageApi.error("Finish or cancel the current transfer before sending another file.");
                         return;
                       }
 
@@ -923,7 +994,7 @@ function Room() {
               </Suspense>
               <Suspense fallback={null}>
                 <CustomToast title={`Sending files (${sending.length})`} visibility={false}>
-                  {() => <FileList files={sending} download={false} />}
+                  {() => <FileList files={sending} download={false} onCancel={cancelTransfer} />}
                 </CustomToast>
               </Suspense>
             </div>

@@ -1,0 +1,16 @@
+.git
+.gitignore
+.dockerignore
+.env
+.env.*
+!.env.example
+node_modules
+client/node_modules
+client/dist
+.playwright-mcp
+.DS_Store
+_plans
+_docs
+_runbooks
+_tmp
+*.log

@@ -3,7 +3,8 @@ import { base_url, socket_path } from './config';
 
 export const socket = io(base_url || undefined, {
   withCredentials: true,
-  // Vercel Functions cannot do sticky long-polling sessions.
+  // WebSocket-only keeps the connection simple through proxies and avoids
+  // sticky long-polling sessions.
   transports: ['websocket'],
   path: socket_path,
 });

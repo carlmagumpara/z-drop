@@ -1,10 +1,10 @@
-import { IoDownloadOutline } from 'react-icons/io5';
+import { IoCloseOutline, IoDownloadOutline } from 'react-icons/io5';
 import { saveAs } from 'file-saver';
 import { FileIcon } from 'react-file-icon';
 import mimeTypes from 'mime-types';
 import { Button } from '@/ui';
 
-function FileList({ files = [], download = false }) {
+function FileList({ files = [], download = false, onCancel }) {
   if (!files.length) {
     return (
       <div className="px-4 py-7 text-center">
@@ -17,6 +17,7 @@ function FileList({ files = [], download = false }) {
     <div>
       {files.map((item) => {
         const done = item.percentage === 100;
+        const cancellable = !download && !done && !item.failed && typeof onCancel === 'function';
 
         return (
           <div key={item.id ?? item.name} className="border-b border-white/5 px-3 py-3 last:border-0">
@@ -29,16 +30,34 @@ function FileList({ files = [], download = false }) {
                   <p className="truncate text-xs font-medium text-slate-200" title={item.name}>
                     {item.name}
                   </p>
-                  <p className={`text-[11px] ${item.failed ? 'text-rose-400' : 'text-slate-500'}`}>
-                    {item.failed ? 'Transfer failed' : done ? 'Complete' : 'Transferring…'}
+                  <p className={`text-[11px] ${item.failed || item.cancelled ? 'text-rose-400' : 'text-slate-500'}`}>
+                    {item.cancelled
+                      ? 'Cancelled'
+                      : item.failed
+                        ? 'Transfer failed'
+                        : done
+                          ? 'Complete'
+                          : 'Transferring…'}
                   </p>
                 </div>
               </div>
 
               <div className="flex shrink-0 items-center gap-2">
-                <span className={`text-[11px] font-semibold ${item.failed ? 'text-rose-400' : done ? 'text-emerald-400' : 'text-sky-400'}`}>
-                  {item.failed ? '—' : `${item.percentage}%`}
+                <span className={`text-[11px] font-semibold ${item.failed || item.cancelled ? 'text-rose-400' : done ? 'text-emerald-400' : 'text-sky-400'}`}>
+                  {item.failed || item.cancelled ? '—' : `${item.percentage}%`}
                 </span>
+                {cancellable ? (
+                  <Button
+                    size="sm"
+                    variant="danger"
+                    className="h-7 w-7 rounded-lg border-0 p-0"
+                    onClick={() => onCancel(item.id)}
+                    title={`Cancel ${item.name}`}
+                    aria-label={`Cancel ${item.name}`}
+                  >
+                    <IoCloseOutline size={14} />
+                  </Button>
+                ) : null}
                 {done && download ? (
                   <Button
                     size="sm"

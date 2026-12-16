@@ -1,0 +1,21 @@
+services:
+  zdrop:
+    build:
+      context: .
+      args:
+        # Optional Vite build-time settings (see client/.env.example).
+        VITE_API_ORIGIN: ${VITE_API_ORIGIN:-}
+        VITE_API_PATH: ${VITE_API_PATH:-}
+        VITE_SOCKET_PATH: ${VITE_SOCKET_PATH:-}
+        VITE_STUN_URLS: ${VITE_STUN_URLS:-}
+        VITE_TURN_CREDENTIALS_URL: ${VITE_TURN_CREDENTIALS_URL:-}
+        VITE_TURN_URLS: ${VITE_TURN_URLS:-}
+        VITE_TURN_USERNAME: ${VITE_TURN_USERNAME:-}
+        VITE_TURN_CREDENTIAL: ${VITE_TURN_CREDENTIAL:-}
+    environment:
+      PORT: 4000
+      CORS_ORIGINS: ${CORS_ORIGINS:-}
+      SOCKET_PATH: ${SOCKET_PATH:-/socket.io}
+    ports:
+      - "${PORT:-4000}:4000"
+    restart: unless-stopped

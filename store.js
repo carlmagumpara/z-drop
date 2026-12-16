@@ -2,7 +2,7 @@
  * Ephemeral, process-local state.
  *
  * This replaces the Redis dependency: nothing here is persisted or shared
- * between function instances. On a cold start / redeploy all state is empty.
+ * between server instances. On a restart or redeploy all state is empty.
  */
 
 const MAX_MESSAGES_PER_ROOM = 500;
